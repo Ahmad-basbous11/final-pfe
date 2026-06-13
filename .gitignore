@@ -1,0 +1,13 @@
+﻿.env
+venv/
+__pycache__/
+*.pyc
+*.pyo
+db.sqlite3
+.vscode/
+.idea/
+media/
+exports/
+saved_marks_reports/
+projet-fin-d-etude/
+*.docx
