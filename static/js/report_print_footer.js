@@ -253,6 +253,24 @@
     }
 
     window.addEventListener("beforeprint", syncDates);
+
+    if (!config) {
+      var pickerOnly = document.getElementById("report-date-picker");
+      if (pickerOnly) {
+        pickerOnly.addEventListener("change", syncDates);
+        if (!pickerOnly.value) {
+          var today = new Date();
+          var iso =
+            today.getFullYear() +
+            "-" +
+            String(today.getMonth() + 1).padStart(2, "0") +
+            "-" +
+            String(today.getDate()).padStart(2, "0");
+          pickerOnly.value = iso;
+          syncDates();
+        }
+      }
+    }
   }
 
   if (document.readyState === "loading") {

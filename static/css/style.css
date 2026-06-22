@@ -231,6 +231,17 @@ select {
   padding-left: 1.2rem;
 }
 
+.notif-list li.notif-item {
+  cursor: pointer;
+  margin-bottom: 0.35rem;
+  border-radius: 4px;
+  padding: 0.15rem 0.25rem;
+}
+
+.notif-list li.notif-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
 .notif-list li.unread {
   font-weight: 600;
 }

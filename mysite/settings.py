@@ -143,3 +143,9 @@ LOGIN_URL = 'login'
 LOGOUT_REDIRECT_URL = 'login'
 # Optional: if you want to allow logout via GET (the link in your html)
 LOGOUT_ON_GET = True
+
+# WhatsApp: "link" = wa.me links in browser; "twilio" = auto-send to each phone from server
+WHATSAPP_PROVIDER = os.getenv("WHATSAPP_PROVIDER", "link").strip().lower()
+TWILIO_ACCOUNT_SID = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
+TWILIO_AUTH_TOKEN = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
+TWILIO_WHATSAPP_FROM = os.getenv("TWILIO_WHATSAPP_FROM", "").strip()

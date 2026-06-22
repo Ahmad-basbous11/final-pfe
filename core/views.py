@@ -33,6 +33,7 @@ from .models import (
     Material,
     MaterialSection,
     MaterialSectionCorrector,
+    MarkDiscrepancyNotice,
     Notification,
     Question,
 )
@@ -418,8 +419,17 @@ def saved_marks_report_view(request, report_id: int):
 
 
 def _normalize_phone_for_whatsapp(phone: str) -> str:
-    # Keep a WhatsApp-compatible number: digits only, no leading plus.
-    return "".join(ch for ch in (phone or "") if ch.isdigit())
+    # Digits only; fix common Lebanon formats (+961 03… / 03… / 96103…).
+    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+    if not digits:
+        return ""
+    if digits.startswith("9610"):
+        digits = "961" + digits[4:]
+    elif digits.startswith("0"):
+        digits = "961" + digits[1:]
+    elif not digits.startswith("961") and len(digits) <= 8:
+        digits = "961" + digits.lstrip("0")
+    return digits
 
 
 def _notification_whatsapp_contact(user, role_label: str = "") -> str:
@@ -508,12 +518,227 @@ def _notify_users(users, message: str):
         Notification.objects.create(user=u, message=message)
 
 
-def _notify_admins(message: str):
+def _get_admin_users():
     UserModel = get_user_model()
-    admins = UserModel.objects.filter(
-        Q(is_superuser=True) | Q(panel_manager=True), is_active=True
-    ).distinct()
-    _notify_users(list(admins), message)
+    return list(
+        UserModel.objects.filter(
+            Q(is_superuser=True) | Q(panel_manager=True), is_active=True
+        ).distinct()
+    )
+
+
+def _notify_admins(message: str):
+    _notify_users(_get_admin_users(), message)
+
+
+MARK_DISCREPANCY_THRESHOLD = 10
+
+
+def _get_disputed_exam_numbers(
+    ms: MaterialSection, year: AcademicYear, session_type: str
+) -> list[int]:
+    """Exams with |first − second| >= 10 (finalized rows or live marks)."""
+    numbers = []
+    material = ms.material
+    exams = Exam.objects.filter(
+        material_section=ms, academic_year=year, session_type=session_type
+    ).order_by("exam_number")
+    for ex in exams:
+        fr = FinalResult.objects.filter(
+            exam=ex, second_round_complete=True
+        ).first()
+        if fr:
+            if fr.difference >= MARK_DISCREPANCY_THRESHOLD:
+                numbers.append(ex.exam_number)
+            continue
+        t1 = total_on_100(material, ex, "first")
+        t2 = total_on_100(material, ex, "second")
+        has_first = Mark.objects.filter(exam=ex, corrector_role="first").exists()
+        has_second = Mark.objects.filter(exam=ex, corrector_role="second").exists()
+        if (
+            has_first
+            and has_second
+            and abs(t1 - t2) >= MARK_DISCREPANCY_THRESHOLD
+        ):
+            numbers.append(ex.exam_number)
+    return numbers
+
+
+def _build_discrepancy_whatsapp_payload(
+    ms: MaterialSection, year: AcademicYear, st: str
+) -> dict:
+    disputed = _get_disputed_exam_numbers(ms, year, st)
+    if not disputed:
+        return {
+            "disputed_exam_numbers": [],
+            "recorrection_whatsapp": [],
+        }
+    wa_body = _build_discrepancy_whatsapp_body(ms, year, st, disputed)
+    return {
+        "disputed_exam_numbers": disputed,
+        "recorrection_whatsapp": _whatsapp_deliveries_for_users(
+            _discrepancy_whatsapp_recipients(ms, year), wa_body
+        ),
+    }
+
+
+def _whatsapp_deliveries_for_users(users, wa_body: str) -> list[dict]:
+    """Twilio auto-send when configured; always return wa.me links when phone is on file."""
+    deliveries = []
+    seen_ids: set[int] = set()
+    for u in users:
+        if not u or u.id in seen_ids:
+            continue
+        seen_ids.add(u.id)
+        phone = _normalize_phone_for_whatsapp(getattr(u, "phone_number", ""))
+        if not phone:
+            deliveries.append(
+                {
+                    "username": u.username,
+                    "wa_url": None,
+                    "auto_sent": False,
+                    "auto_error": "No WhatsApp / phone number saved for this user.",
+                    "missing_phone": True,
+                }
+            )
+            continue
+        auto_send = _send_whatsapp_message(phone, wa_body)
+        deliveries.append(
+            {
+                "username": u.username,
+                "wa_url": f"https://wa.me/{phone}?text={quote(wa_body)}",
+                "auto_sent": bool(auto_send.get("ok")),
+                "auto_error": auto_send.get("error"),
+                "missing_phone": False,
+            }
+        )
+    return deliveries
+
+
+def _discrepancy_whatsapp_recipients(ms: MaterialSection, year: AcademicYear) -> list:
+    """First corrector and admins only (not the second corrector who entered the marks)."""
+    first = _get_first_corrector(ms, year)
+    admins = _get_admin_users()
+    recipients = []
+    seen_ids: set[int] = set()
+    for u in ([first] if first else []) + admins:
+        if not u or u.id in seen_ids:
+            continue
+        seen_ids.add(u.id)
+        recipients.append(u)
+    return recipients
+
+
+def _discrepancy_whatsapp_for_viewer(
+    ms: MaterialSection, year: AcademicYear, st: str, viewer
+) -> dict:
+    """WhatsApp links only when |difference| >= 10; hide the viewer's own link if listed."""
+    payload = _build_discrepancy_whatsapp_payload(ms, year, st)
+    if not payload.get("disputed_exam_numbers"):
+        return payload
+    viewer_username = (
+        getattr(viewer, "username", None)
+        if viewer and getattr(viewer, "is_authenticated", False)
+        else None
+    )
+    if viewer_username:
+        payload["recorrection_whatsapp"] = [
+            w
+            for w in payload["recorrection_whatsapp"]
+            if w.get("username") != viewer_username
+        ]
+    return payload
+
+
+def _build_discrepancy_whatsapp_body(
+    ms: MaterialSection, year: AcademicYear, st: str, disputed: list[int]
+) -> str:
+    material = ms.material
+    st_label = _session_slug_for_files(st)
+    label = f"{material.material_name} ({ms.section.name}) — {st_label}"
+    nums_txt = ", ".join(str(n) for n in disputed)
+    return (
+        f"Correction error ({label}, {year.year_label}): exam number(s) {nums_txt}. "
+        "Difference >= 10/100 between correctors — please re-enter marks."
+    )
+
+
+def _notify_mark_discrepancies_if_changed(
+    ms: MaterialSection, year: AcademicYear, st: str
+) -> dict:
+    """Notify first corrector and admins when |difference| >= 10."""
+    disputed = _get_disputed_exam_numbers(ms, year, st)
+    new_key = ",".join(str(n) for n in disputed)
+
+    notice, _ = MarkDiscrepancyNotice.objects.get_or_create(
+        material_section=ms,
+        academic_year=year,
+        session_type=st,
+        defaults={"disputed_key": ""},
+    )
+
+    wa_recipients = _discrepancy_whatsapp_recipients(ms, year)
+    wa_body = _build_discrepancy_whatsapp_body(ms, year, st, disputed) if disputed else ""
+    wa_deliveries = (
+        _whatsapp_deliveries_for_users(wa_recipients, wa_body) if disputed else []
+    )
+
+    if not new_key:
+        if notice.disputed_key:
+            notice.disputed_key = ""
+            notice.save(update_fields=["disputed_key", "updated_at"])
+        return {
+            "disputed_exam_numbers": [],
+            "notified": False,
+            "recorrection_whatsapp": [],
+        }
+
+    if notice.disputed_key == new_key:
+        return {
+            "disputed_exam_numbers": disputed,
+            "notified": False,
+            "recorrection_whatsapp": wa_deliveries,
+        }
+
+    notice.disputed_key = new_key
+    notice.save(update_fields=["disputed_key", "updated_at"])
+
+    material = ms.material
+    st_label = _session_slug_for_files(st)
+    label = f"{material.material_name} ({ms.section.name}) — {st_label}"
+    session_en = _session_label_short(st)
+    nums_txt = ", ".join(str(n) for n in disputed)
+
+    corrector_msg = (
+        f"خطأ بالتصحيح / Correction error: {label} ({year.year_label}, {session_en} exam). "
+        f"Exam number(s) {nums_txt} have a difference of 10 points or more between the first "
+        f"and second corrector. Please review and re-enter marks."
+        + _notification_whatsapp_contacts_lines(
+            (_get_first_corrector(ms, year), "First corrector"),
+            (_get_second_corrector(ms, year), "Second corrector"),
+        )
+    )
+    admin_msg = (
+        f"Admin alert — correction error for {material.material_name} ({ms.section.name}), "
+        f"{year.year_label}, {session_en} exam: exam number(s) {nums_txt} have "
+        f"|difference| >= 10/100 between correctors. The first corrector was notified."
+        + _notification_whatsapp_contacts_lines(
+            (_get_first_corrector(ms, year), "First corrector"),
+            (_get_second_corrector(ms, year), "Second corrector"),
+        )
+    )
+
+    first_corrector = _get_first_corrector(ms, year)
+    admins = _get_admin_users()
+    if first_corrector:
+        _notify_users([first_corrector], corrector_msg)
+    _notify_users(admins, admin_msg)
+
+    return {
+        "disputed_exam_numbers": disputed,
+        "notified": True,
+        "recorrection_whatsapp": wa_deliveries,
+    }
 
 
 def _build_whatsapp_payload(
@@ -1033,9 +1258,16 @@ def ensure_exams(
         )
 
 
+@ensure_csrf_cookie
 @require_http_methods(["GET", "POST"])
 def login_page(request):
+    next_url = (request.GET.get("next") or request.POST.get("next") or "").strip()
     if request.user.is_authenticated:
+        if next_url in ("/admin", "/admin/", "/admin-panel", "/admin-panel/"):
+            if _is_panel_manager(request.user):
+                return redirect("admin_panel")
+        if next_url:
+            return redirect(next_url)
         return redirect("dashboard")
     if request.method == "POST":
         username = request.POST.get("username", "").strip()
@@ -1043,13 +1275,18 @@ def login_page(request):
         user = authenticate(request, username=username, password=password)
         if user:
             login(request, user)
+            if next_url in ("/admin", "/admin/", "/admin-panel", "/admin-panel/"):
+                if _is_panel_manager(user):
+                    return redirect("admin_panel")
+            if next_url:
+                return redirect(next_url)
             return redirect("dashboard")
         return render(
             request,
             "core/login.html",
-            {"error": "Invalid username or password."},
+            {"error": "Invalid username or password.", "next": next_url},
         )
-    return render(request, "core/login.html")
+    return render(request, "core/login.html", {"next": next_url})
 
 
 @require_http_methods(["GET", "POST"])
@@ -1058,9 +1295,20 @@ def logout_view(request):
     return redirect("login")
 
 
-@login_required
-def adminn_view(request):
-    return render(request, 'adminn.html')
+@require_http_methods(["GET"])
+def admin_entry_redirect(request):
+    """`/admin/` opens the app administration panel (not Django's database admin)."""
+    if not request.user.is_authenticated:
+        return redirect(f"{reverse('login')}?next={reverse('admin_panel')}")
+    if _is_panel_manager(request.user):
+        return redirect("admin_panel")
+    return render(
+        request,
+        "core/error.html",
+        {"message": "Administration access only."},
+        status=403,
+    )
+
 
 # --- CORRECTOR DASHBOARD ---
 @login_required
@@ -1182,7 +1430,9 @@ def corrector_dashboard(request):
     departments = Department.objects.all().order_by("name")
     academic_years = AcademicYear.objects.order_by("-year_label")
     notifications = list(
-        Notification.objects.filter(user=request.user).order_by("-created_at")[:20]
+        Notification.objects.filter(user=request.user, is_read=False).order_by(
+            "-created_at"
+        )[:20]
     )
     unread = Notification.objects.filter(user=request.user, is_read=False).count()
 
@@ -1333,11 +1583,14 @@ def preview_grading_export(
             "section_name": ms.section.name,
             "year_label": year.year_label,
             "session_label": _session_label_short(st),
-            "role_label": "First corrector" if role == "first" else "Second corrector",
+            "role_label": "Averages between correctors",
             "ms_id": ms.id,
             "year_id": year.id,
             "session_type": st,
             "role": role,
+            "discrepancy_whatsapp": _discrepancy_whatsapp_for_viewer(
+                ms, year, st, request.user
+            ),
         },
     )
 
@@ -1667,6 +1920,7 @@ def api_save_marks(request):
     }
 
     changed_marks = 0
+    payload_discrepancy = None
     with transaction.atomic():
         for r in rows:
             num = int(r.get("exam_number"))
@@ -1722,6 +1976,7 @@ def api_save_marks(request):
             _persist_final_average_printables(ms, year, st)
         except Exception:
             pass
+        payload_discrepancy = _notify_mark_discrepancies_if_changed(ms, year, st)
 
     second_notified_of_first_revision = False
     if (
@@ -1788,6 +2043,20 @@ def api_save_marks(request):
                 payload["final_printable_url"] = _media_url_from_path(path)
             except Exception:
                 pass
+
+    if payload_discrepancy and payload_discrepancy.get("disputed_exam_numbers"):
+        payload["mark_discrepancy"] = payload_discrepancy
+
+    wa_payload = _discrepancy_whatsapp_for_viewer(ms, year, st, request.user)
+    if wa_payload.get("disputed_exam_numbers"):
+        payload["discrepancy_whatsapp"] = wa_payload
+        if payload.get("second_finalize"):
+            payload["second_finalize"]["recorrection_whatsapp"] = wa_payload[
+                "recorrection_whatsapp"
+            ]
+            payload["second_finalize"]["disputed_exam_numbers"] = wa_payload[
+                "disputed_exam_numbers"
+            ]
 
     return JsonResponse(payload)
 
@@ -1903,6 +2172,9 @@ def _persist_final_average_printables(ms: MaterialSection, year: AcademicYear, s
             "corrector_first": corrector_first,
             "corrector_second": corrector_second,
             "institution_logo_url": _institution_logo_url(),
+            "heading_main_ar": "متوسط العلامات بين المصححين (على 100)",
+            "hide_corrector_meta": True,
+            "hide_signature": True,
         },
     )
     folder = (
@@ -2161,49 +2433,7 @@ def _finalize_second_round(request, ms: MaterialSection, year: AcademicYear, st:
             )
         )
 
-    disputed_numbers = []
-    for ex in exams:
-        fr = FinalResult.objects.filter(exam=ex).first()
-        if fr and fr.second_round_complete and fr.difference >= 10:
-            disputed_numbers.append(ex.exam_number)
-    disputed_numbers.sort()
-    recorrection_whatsapp = []
-    if disputed_numbers:
-        nums_txt = ", ".join(str(n) for n in disputed_numbers)
-        wa_body = (
-            f"Recorrection required ({label}, {year.year_label}) for exam number(s): {nums_txt}. "
-            "You have to reenter marks because you have exams that present a difference >= 10."
-        )
-        for u in (_get_first_corrector(ms, year), _get_second_corrector(ms, year)):
-            if not u:
-                continue
-            phone = _normalize_phone_for_whatsapp(getattr(u, "phone_number", ""))
-            if not phone:
-                continue
-            auto_send = _send_whatsapp_message(phone, wa_body)
-            recorrection_whatsapp.append(
-                {
-                    "username": u.username,
-                    "wa_url": f"https://wa.me/{phone}?text={quote(wa_body)}",
-                    "auto_sent": bool(auto_send.get("ok")),
-                    "auto_error": auto_send.get("error"),
-                }
-            )
-        _notify_users(
-            [
-                u
-                for u in (_get_first_corrector(ms, year), _get_second_corrector(ms, year))
-                if u
-            ],
-            (
-                f"Recorrection needed: for {label} ({year.year_label}), "
-                f"exam number(s) {nums_txt} have |difference| >= 10/100 between correctors."
-                + _notification_whatsapp_contacts_lines(
-                    (_get_first_corrector(ms, year), "First corrector"),
-                    (_get_second_corrector(ms, year), "Second corrector"),
-                )
-            ),
-        )
+    discrepancy = _notify_mark_discrepancies_if_changed(ms, year, st)
 
     return {
         "ok": True,
@@ -2215,8 +2445,8 @@ def _finalize_second_round(request, ms: MaterialSection, year: AcademicYear, st:
         "final_printable_url": (
             _media_url_from_path(final_printable_path) if final_printable_path else None
         ),
-        "recorrection_whatsapp": recorrection_whatsapp,
-        "disputed_exam_numbers": disputed_numbers,
+        "recorrection_whatsapp": discrepancy["recorrection_whatsapp"],
+        "disputed_exam_numbers": discrepancy["disputed_exam_numbers"],
     }
 
 
@@ -2248,13 +2478,14 @@ def api_finalize_second(request):
     result = _finalize_second_round(request, ms, year, st)
     if not result.get("ok"):
         return JsonResponse({"error": result.get("error")}, status=400)
+    wa_visible = _discrepancy_whatsapp_for_viewer(ms, year, st, request.user)
     return JsonResponse(
         {
             "ok": True,
             "files": result["files"],
             "final_printable_url": result.get("final_printable_url"),
-            "recorrection_whatsapp": result["recorrection_whatsapp"],
-            "disputed_exam_numbers": result["disputed_exam_numbers"],
+            "recorrection_whatsapp": wa_visible["recorrection_whatsapp"],
+            "disputed_exam_numbers": wa_visible["disputed_exam_numbers"],
         }
     )
 
@@ -2294,7 +2525,15 @@ def api_prepare_whatsapp_second(request):
 @login_required
 @require_POST
 def api_notifications_read(request):
-    Notification.objects.filter(user=request.user, is_read=False).update(is_read=True)
+    """Dismiss notifications: delete one by id or all for the current user."""
+    data = _json_body(request)
+    notification_id = data.get("notification_id")
+    if notification_id:
+        Notification.objects.filter(
+            user=request.user, pk=notification_id
+        ).delete()
+    else:
+        Notification.objects.filter(user=request.user).delete()
     return JsonResponse({"ok": True})
 
 
@@ -2368,6 +2607,7 @@ def final_page(request, ms_id: int, year_id: int, session_type: str):
         and len(assigned_roles) == 1
         and assigned_roles[0] == "second"
     )
+    discrepancy_whatsapp = _discrepancy_whatsapp_for_viewer(ms, year, st, request.user)
     return render(
         request,
         "core/final.html",
@@ -2382,6 +2622,7 @@ def final_page(request, ms_id: int, year_id: int, session_type: str):
             "assigned_roles": assigned_roles,
             "staff_mode": staff,
             "simple_final_print_only": simple_final_print_only,
+            "discrepancy_whatsapp": discrepancy_whatsapp,
         },
     )
 
@@ -2672,21 +2913,9 @@ def printable_final_averages(request, ms_id: int, year_id: int, session_type: st
         "corrector_second": corrector_second,
         "institution_logo_url": _institution_logo_url(),
         "heading_main_ar": "متوسط العلامات بين المصححين (على 100)",
+        "hide_corrector_meta": True,
+        "hide_signature": True,
     }
-    msc = MaterialSectionCorrector.objects.filter(
-        material_section=ms,
-        academic_year=year,
-        corrector=request.user,
-    ).first()
-    avg_role = msc.role if msc else ""
-    ctx["report_signature_config"] = _build_report_signature_config(
-        request.user,
-        ms,
-        year,
-        st,
-        avg_role,
-        MarksReport.REPORT_FINAL_AVERAGE,
-    )
     return render(request, "core/report_final_marks.html", ctx)
 
 
@@ -2732,7 +2961,7 @@ def admin_panel(request):
                     user.phone_number = phone_number
                     user.set_password(password)
                     user.panel_manager = grant_panel
-                    user.is_staff = False
+                    user.is_staff = grant_panel
                     user.is_superuser = False
                     user.save()
                     msg = (
@@ -2978,6 +3207,14 @@ def admin_panel(request):
             "material_sections": material_sections,
             "academic_years": academic_years,
             "corrector_assignments": corrector_assignments,
+            "notifications": list(
+                Notification.objects.filter(
+                    user=request.user, is_read=False
+                ).order_by("-created_at")[:20]
+            ),
+            "unread_count": Notification.objects.filter(
+                user=request.user, is_read=False
+            ).count(),
         },
     )
 

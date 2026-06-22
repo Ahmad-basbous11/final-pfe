@@ -320,3 +320,28 @@ class ReportSignature(models.Model):
             f"Signature — {self.user_id} — {self.material_section_id} — "
             f"{self.session_type} ({self.report_kind})"
         )
+
+
+class MarkDiscrepancyNotice(models.Model):
+    """Tracks last notified set of exams with >=10 point gap between correctors."""
+
+    material_section = models.ForeignKey(
+        MaterialSection, on_delete=models.CASCADE, related_name="discrepancy_notices"
+    )
+    academic_year = models.ForeignKey(
+        AcademicYear, on_delete=models.CASCADE, related_name="discrepancy_notices"
+    )
+    session_type = models.CharField(max_length=15, choices=Exam.SESSION_TYPE_CHOICES)
+    disputed_key = models.CharField(max_length=500, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["material_section", "academic_year", "session_type"],
+                name="uniq_mark_discrepancy_notice_context",
+            )
+        ]
+
+    def __str__(self):
+        return f"Discrepancy notice — {self.material_section_id} — {self.session_type}"

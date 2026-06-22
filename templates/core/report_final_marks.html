@@ -456,6 +456,7 @@
 <body>
   <div class="no-print">
     <div class="report-toolbar">
+      {% if not hide_signature %}
       {% if report_signature_config and not report_signature_config.readonly %}
       <div class="toolbar-group">
         <label class="toolbar-label" for="report-date-picker">التاريخ</label>
@@ -470,13 +471,19 @@
       {% elif report_signature_config and report_signature_config.readonly %}
       <p class="toolbar-readonly-note">عرض فقط — التاريخ والإمضاء من المصحّح (لا يمكن للإدارة التعديل)</p>
       {% endif %}
+      {% elif hide_signature %}
+      <div class="toolbar-group">
+        <label class="toolbar-label" for="report-date-picker">التاريخ</label>
+        <input type="date" id="report-date-picker" class="toolbar-date">
+      </div>
+      {% endif %}
       <button type="button" class="toolbar-btn-print" onclick="window.print()">Print</button>
     </div>
-    {% if report_signature_config and not report_signature_config.readonly %}
+    {% if not hide_signature and report_signature_config and not report_signature_config.readonly %}
     <p id="signature-save-status" class="no-print" aria-live="polite"></p>
     {% endif %}
   </div>
-  {% if report_signature_config %}
+  {% if report_signature_config and not hide_signature %}
   {{ report_signature_config|json_script:"report-signature-config" }}
   {% endif %}
   {% for page in pages %}
@@ -522,10 +529,12 @@
         <input type="text" class="meta-input" value="الفصل الدراسي {{ material_section.material.semester }}" aria-label="الفصل">
         <span class="meta-label">الدورة :</span>
         <input type="text" class="meta-input" value="{{ session_ar }}" aria-label="الدورة">
+        {% if not hide_corrector_meta %}
         <span class="meta-label">إسم المصحح :</span>
         <input type="text" class="meta-input" style="max-width:28rem;" value="{% if corrector_meta_line %}{{ corrector_meta_line }}{% else %}{% if corrector_first %}{{ corrector_first }}{% endif %}{% if corrector_second %} — {{ corrector_second }}{% endif %}{% endif %}" aria-label="إسم المصحح">
         <label class="meta-label"><input type="checkbox" class="chk-inline" aria-label="مصحح 1"{% if corrector_checkbox_role == "first" %} checked{% endif %}> 1</label>
         <label class="meta-label"><input type="checkbox" class="chk-inline" aria-label="مصحح 2"{% if corrector_checkbox_role == "second" %} checked{% endif %}> 2</label>
+        {% endif %}
       </div>
     </div>
     {% endif %}
@@ -560,6 +569,7 @@
         <span class="foot-label">التاريخ :</span>
         <input type="text" class="foot-input date-input" readonly tabindex="-1" aria-label="التاريخ">
       </div>
+      {% if not hide_signature %}
       <div class="foot-item foot-item--signature">
         <span class="foot-label">إمضاء :</span>
         <span class="signature-slot">
@@ -567,6 +577,7 @@
           <span class="foot-line foot-line--sig" aria-hidden="true"></span>
         </span>
       </div>
+      {% endif %}
     </div>
     <div class="pnum">- {{ forloop.counter }}/{{ pages|length }} -</div>
   </section>

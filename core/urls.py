@@ -7,6 +7,7 @@ urlpatterns = [
     path("login/", views.login_page, name="login"),
     path("logout/", views.logout_view, name="logout"),
     path("admin-panel/", views.admin_panel, name="admin_panel"),
+    path("administration/", views.admin_entry_redirect, name="administration"),
     path(
         "grading/<int:ms_id>/<int:year_id>/<str:session_type>/<str:role>/",
         views.grading_page,

@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% load tz %}
+{% load static tz %}
 {% block title %}Dashboard — Exam Grading{% endblock %}
 {% block content %}
 <section class="panel">
@@ -117,18 +117,19 @@
   <div class="row-between">
     <h2>Notifications {% if unread_count %}<span class="badge">{{ unread_count }}</span>{% endif %}</h2>
     {% if unread_count %}
-    <button type="button" class="btn ghost" id="btn-mark-read">Mark all read</button>
+    <button type="button" class="btn ghost" id="btn-clear-notifs">Clear all</button>
     {% endif %}
   </div>
-  <ul class="notif-list">
+  <ul class="notif-list" data-dismiss-url="{% url 'api_notifications_read' %}">
     {% for n in notifications %}
-    <li class="{% if not n.is_read %}unread{% endif %}">{{ n.message }} <span class="muted small">{{ n.created_at|localtime|date:"M j, Y, g:i a" }}</span></li>
+    <li class="notif-item unread" data-notification-id="{{ n.id }}" role="button" tabindex="0" title="Click to dismiss">{{ n.message }} <span class="muted small">{{ n.created_at|localtime|date:"M j, Y, g:i a" }}</span></li>
     {% empty %}
     <li class="muted">No notifications yet.</li>
     {% endfor %}
   </ul>
 </section>
 
+<script src="{% static 'js/notifications.js' %}"></script>
 <script>
   function getCookie(name) {
     const v = document.cookie.match('(^|;)\\s*' + name + '\\s*=\\s*([^;]+)');
@@ -221,16 +222,5 @@
     }
     document.getElementById('materials-box').classList.remove('hidden');
   });
-
-  const markRead = document.getElementById('btn-mark-read');
-  if (markRead) {
-    markRead.addEventListener('click', async () => {
-      await fetch('{% url "api_notifications_read" %}', {
-        method: 'POST',
-        headers: { 'X-CSRFToken': csrftoken },
-      });
-      location.reload();
-    });
-  }
 </script>
 {% endblock %}

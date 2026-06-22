@@ -108,8 +108,126 @@
     }
   }
 
+  function extractWhatsappListFromSaveData(data) {
+    if (!data) return [];
+    if (data.second_finalize && data.second_finalize.recorrection_whatsapp) {
+      return data.second_finalize.recorrection_whatsapp;
+    }
+    if (data.mark_discrepancy && data.mark_discrepancy.recorrection_whatsapp) {
+      return data.mark_discrepancy.recorrection_whatsapp;
+    }
+    if (data.discrepancy_whatsapp && data.discrepancy_whatsapp.recorrection_whatsapp) {
+      return data.discrepancy_whatsapp.recorrection_whatsapp;
+    }
+    return [];
+  }
+
+  function applyWhatsappFromSaveData(data, reservedPopup) {
+    const wlist = extractWhatsappListFromSaveData(data);
+    if (!wlist.length) return false;
+    showWhatsappLinksPanel(wlist);
+    openWhatsappDeliveryList(wlist, reservedPopup);
+    const nums =
+      (data.discrepancy_whatsapp && data.discrepancy_whatsapp.disputed_exam_numbers) ||
+      (data.mark_discrepancy && data.mark_discrepancy.disputed_exam_numbers) ||
+      (data.second_finalize && data.second_finalize.disputed_exam_numbers) ||
+      [];
+    if (nums.length) {
+      alert(
+        "Correction error: exam number(s) " +
+          nums.join(", ") +
+          " — use the green WhatsApp buttons below and click Send in each chat."
+      );
+    }
+    return true;
+  }
+
+  function showWhatsappLinksPanel(wlist) {
+    const panel = document.getElementById("whatsapp-links-panel");
+    if (!panel) return;
+    const items = (wlist || []).filter((w) => w && w.wa_url && !w.auto_sent && !w.missing_phone);
+    if (!items.length) {
+      panel.classList.add("hidden");
+      panel.innerHTML = "";
+      return;
+    }
+    panel.classList.remove("hidden");
+    panel.style.display = "block";
+    panel.innerHTML =
+      "<p class=\"small\" style=\"margin:0 0 0.5rem;\"><strong style=\"color:#128C7E;\">WhatsApp</strong> — open each chat and click <strong>Send</strong>:</p>" +
+      items
+        .map(
+          (w) =>
+            '<p style="margin:0.35rem 0;"><a class="btn small primary" href="' +
+            w.wa_url +
+            '" target="_blank" rel="noopener noreferrer">WhatsApp → ' +
+            (w.username || "user") +
+            "</a></p>"
+        )
+        .join("");
+  }
+
+  function openWhatsappDeliveryList(wlist, reservedPopup) {
+    if (!wlist || !wlist.length) return { sentUsers: [], manualLinks: [], missingPhones: [] };
+    const sentUsers = [];
+    const manualLinks = [];
+    const missingPhones = [];
+    let delay = 0;
+    let firstManual = true;
+    wlist.forEach((w) => {
+      if (!w) return;
+      if (w.missing_phone) {
+        missingPhones.push(w.username || "unknown");
+        return;
+      }
+      if (w.auto_sent) {
+        sentUsers.push(w.username || "unknown");
+        return;
+      }
+      if (w.wa_url) {
+        manualLinks.push(w);
+        const url = w.wa_url;
+        if (firstManual && reservedPopup) {
+          navigateReservedPopup(reservedPopup, url);
+          firstManual = false;
+        } else {
+          setTimeout(() => openExternalWithFallback(url, "WhatsApp"), delay);
+          delay += 900;
+        }
+      }
+    });
+    return { sentUsers, manualLinks, missingPhones };
+  }
+
+  function alertWhatsappDeliverySummary(wlist, introLines, reservedPopup) {
+    const { sentUsers, manualLinks, missingPhones } = openWhatsappDeliveryList(
+      wlist,
+      reservedPopup
+    );
+    showWhatsappLinksPanel(wlist);
+    const parts = introLines.slice();
+    if (sentUsers.length) {
+      parts.push("WhatsApp sent automatically to: " + sentUsers.join(", ") + ".");
+    }
+    if (manualLinks.length) {
+      parts.push(
+        "WhatsApp opened for: " +
+          manualLinks.map((w) => w.username || "unknown").join(", ") +
+          " — click Send in each chat."
+      );
+    }
+    if (missingPhones.length) {
+      parts.push(
+        "No phone on file (save +961… in admin panel): " + missingPhones.join(", ") + "."
+      );
+    }
+    if (parts.length > introLines.length) {
+      alert(parts.join(" "));
+    }
+  }
+
   function handleSecondFinalizeFromPayload(data) {
-    if (!data || !data.second_finalize || !data.second_finalize.ok) return;
+    if (!data || !data.second_finalize || !data.second_finalize.ok) return false;
     const sf = data.second_finalize;
     const msg = document.getElementById("export-msg");
     if (msg && sf.files) {
@@ -124,42 +242,20 @@
       linkFinal.href = finalUrl;
       linkFinal.classList.remove("hidden");
     }
-    const wlist = sf.recorrection_whatsapp || [];
-    if (wlist.length) {
-      const manualLinks = [];
-      const sentUsers = [];
-      const failedUsers = [];
-      wlist.forEach((w) => {
-        if (!w) return;
-        if (w.auto_sent) {
-          sentUsers.push(w.username || "unknown");
-          return;
-        }
-        if (w.wa_url) {
-          manualLinks.push(w);
-          openExternalWithFallback(w.wa_url, "WhatsApp");
-        }
-        if (w.auto_error) failedUsers.push(w.username || "unknown");
-      });
-      const parts = [
-        "Second round saved. Final average printable is on your dashboard.",
-        "Some exams need recorrection (difference >= 10/100).",
-      ];
-      if (sentUsers.length) {
-        parts.push("WhatsApp sent automatically to: " + sentUsers.join(", ") + ".");
-      }
-      if (manualLinks.length) {
-        parts.push("Manual WhatsApp links were opened for the remaining doctors.");
-      }
-      if (failedUsers.length) {
-        parts.push("Auto-send failed for: " + failedUsers.join(", ") + ".");
-      }
-      alert(parts.join(" "));
-    } else {
+    if ((sf.disputed_exam_numbers || []).length && !(sf.recorrection_whatsapp || []).length) {
+      alert(
+        "Second round saved. Some exams have difference >= 10/100. Check dashboard notifications."
+      );
+    } else if (!(sf.disputed_exam_numbers || []).length) {
       alert(
         "Second round saved. Final average printable is on your dashboard. Open final results for details."
       );
     }
+    return true;
+  }
+
+  function handleMarkDiscrepancyFromPayload(data) {
+    /* WhatsApp handled by applyWhatsappFromSaveData */
   }
 
   function key(examId, qid) {
@@ -448,7 +544,7 @@
   }
 
   document.getElementById("btn-save-marks").addEventListener("click", async () => {
-    const waPopup = role === "first" ? openReservedPopup() : null;
+    const waPopup = openReservedPopup();
     const sm = await saveMarks();
     if (!sm.ok) {
       closePopupSafe(waPopup);
@@ -463,24 +559,28 @@
       );
       return;
     }
-    handleSecondFinalizeFromPayload(sm.data);
+    const finalized = handleSecondFinalizeFromPayload(sm.data);
+    const waShown = applyWhatsappFromSaveData(sm.data, waPopup);
+    if (!finalized && !waShown) {
+      const wts = sm.data && sm.data.whatsapp_to_second;
+      if (role === "first" && wts && wts.ok && wts.wa_url) {
+        navigateReservedPopup(waPopup, wts.wa_url);
+        showWhatsappLinksPanel([
+          { username: wts.corrector || "Second corrector", wa_url: wts.wa_url },
+        ]);
+      } else {
+        closePopupSafe(waPopup);
+        if (role === "first" && wts && !wts.ok && wts.error) {
+          alert("Marks saved. WhatsApp: " + wts.error);
+        }
+      }
+    } else if (!waShown) {
+      closePopupSafe(waPopup);
+    }
     if (sm.data && sm.data.final_printable_url && !sm.data.second_finalize) {
       alert(
         "Final average sheet is available on your dashboard under My saved printable marks sheets."
       );
-    }
-    const wts = sm.data && sm.data.whatsapp_to_second;
-    if (role === "first" && wts && wts.ok && wts.wa_url) {
-      if (waPopup) {
-        navigateReservedPopup(waPopup, wts.wa_url);
-      } else {
-        openExternalWithFallback(wts.wa_url, "WhatsApp");
-      }
-    } else {
-      closePopupSafe(waPopup);
-      if (role === "first" && wts && !wts.ok && wts.error) {
-        alert("Marks saved. WhatsApp: " + wts.error);
-      }
     }
   });
 
@@ -564,6 +664,12 @@
         } else {
           openExternalWithFallback(data.whatsapp.wa_url, "WhatsApp");
         }
+        showWhatsappLinksPanel([
+          {
+            username: data.whatsapp.corrector || "Second corrector",
+            wa_url: data.whatsapp.wa_url,
+          },
+        ]);
       } else {
         closePopupSafe(waPopup);
         if (data.whatsapp && data.whatsapp.error) {

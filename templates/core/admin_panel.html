@@ -14,6 +14,22 @@
 </section>
 
 <section class="panel">
+  <div class="row-between">
+    <h2>Notifications {% if unread_count %}<span class="badge">{{ unread_count }}</span>{% endif %}</h2>
+    {% if unread_count %}
+    <button type="button" class="btn ghost" id="btn-clear-notifs">Clear all</button>
+    {% endif %}
+  </div>
+  <ul class="notif-list" data-dismiss-url="{% url 'api_notifications_read' %}">
+    {% for n in notifications %}
+    <li class="notif-item unread" data-notification-id="{{ n.id }}" role="button" tabindex="0" title="Click to dismiss">{{ n.message }} <span class="muted small">{{ n.created_at|localtime|date:"M j, Y, g:i a" }}</span></li>
+    {% empty %}
+    <li class="muted">No notifications yet.</li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="panel">
   <h2>Grading overview</h2>
   <p class="muted small">One row per material and session. Marks dates appear after a corrector saves the full grid. Average date appears once both rounds are complete. Print opens the PDF-ready sheet.</p>
   {% if grading_overview_rows %}
@@ -426,8 +442,14 @@
   </div>
 </section>
 
+<script src="{% static 'js/notifications.js' %}"></script>
 <script>
   (function () {
+    function getCookie(name) {
+      const v = document.cookie.match('(^|;)\\s*' + name + '\\s*=\\s*([^;]+)');
+      return v ? v.pop() : '';
+    }
+
     function go(path) {
       const ms = document.getElementById("staff-ms").value;
       const year = document.getElementById("staff-year").value;
