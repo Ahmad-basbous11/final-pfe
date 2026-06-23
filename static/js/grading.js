@@ -39,36 +39,82 @@
     return false;
   }
 
-  /** Opens a blank tab synchronously (user gesture) so we can navigate after async save without popup blockers. */
-  function openReservedPopup() {
-    const win = window.open("about:blank", "_blank");
-    if (!win) return null;
-    try {
-      win.opener = null;
-    } catch (_) {}
-    return win;
+  function escapeHtml(text) {
+    return String(text || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
   }
 
-  function closePopupSafe(win) {
-    if (!win) return;
-    try {
-      win.close();
-    } catch (_) {}
-  }
-
-  function navigateReservedPopup(win, url) {
-    if (!win || !url) return;
-    try {
-      win.location.href = url;
-    } catch (_) {
-      closePopupSafe(win);
+  function showWhatsappLinksPanel(wlist) {
+    const panel = document.getElementById("whatsapp-links-panel");
+    if (!panel) return false;
+    const all = wlist || [];
+    const items = all.filter((w) => w && w.wa_url && !w.auto_sent && !w.missing_phone);
+    if (!items.length) {
+      return false;
     }
+    panel.classList.remove("hidden");
+    panel.style.display = "block";
+    let html =
+      "<p class=\"small\" style=\"margin:0 0 0.5rem;\"><strong style=\"color:#128C7E;\">WhatsApp</strong> — click the button, then press <strong>Send</strong> in the chat:</p>" +
+      items
+        .map(
+          (w) =>
+            '<p style="margin:0.35rem 0;"><a class="btn small primary" href="' +
+            escapeHtml(w.wa_url) +
+            '" target="_blank" rel="noopener noreferrer">WhatsApp → ' +
+            escapeHtml(w.username || w.corrector || "user") +
+            "</a></p>"
+        )
+        .join("");
+    panel.innerHTML = html;
+    panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return true;
+  }
+
+  function presentWhatsappPayload(entry) {
+    const panel = document.getElementById("whatsapp-links-panel");
+    if (!panel) return "";
+    if (!entry) {
+      panel.classList.add("hidden");
+      panel.innerHTML = "";
+      return "";
+    }
+    if (entry.wa_url && entry.ok !== false) {
+      showWhatsappLinksPanel([
+        {
+          username: entry.corrector || entry.username || "Second corrector",
+          wa_url: entry.wa_url,
+        },
+      ]);
+      return "";
+    }
+    if (entry.error) {
+      panel.classList.remove("hidden");
+      panel.style.display = "block";
+      panel.innerHTML =
+        '<p class="small" style="margin:0;"><strong style="color:#128C7E;">WhatsApp</strong> — ' +
+        escapeHtml(entry.error) +
+        "</p>";
+      panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      return entry.error;
+    }
+    panel.classList.add("hidden");
+    panel.innerHTML = "";
+    return "";
+  }
+
+  function showWhatsappHandoff(entry) {
+    return presentWhatsappPayload(entry);
   }
 
   let questions = [];
   let exams = [];
   let marks = {};
   let firstFinalizeDone = false;
+  let firstHandoffSent = false;
 
   const rubricBody = document.getElementById("rubric-body");
   const marksHead = document.getElementById("marks-head");
@@ -78,6 +124,7 @@
   const rubricSection = document.getElementById("rubric-section");
   const linkFinal = document.getElementById("link-final");
   const btnOpenReport = document.getElementById("btn-open-report");
+  const saveMsg = document.getElementById("save-msg");
   const firstSendPanel = document.getElementById("first-send-panel");
   const firstSendText = document.getElementById("first-send-text");
   const btnSendHandoff = document.getElementById("btn-send-handoff");
@@ -96,10 +143,10 @@
         "<strong>EN:</strong> You have submitted your marks to the administration and notified the " +
         "second corrector. They can now enter their marks.<br><em>If you change any mark later, click " +
         "<strong>Save marks</strong> — the second corrector gets an in-app notification and " +
-        "<strong>WhatsApp opens</strong> (after the first handoff) if their phone number is on file.</em><br><br>" +
+        "a <strong>WhatsApp button</strong> stays below (after the first handoff) if their phone number is on file.</em><br><br>" +
         '<strong>عربي:</strong> تم تسليم العلامات للإدارة وإشعار المصحّح الثاني؛ يمكنه الآن إدخال علاماته.<br>' +
         "<em>إذا عدّلت أي علامة لاحقاً، اضغط <strong>حفظ العلامات</strong> — يصل للمصحّح الثاني إشعار داخل النظام " +
-        "ويُفتَح واتساب تلقائياً (بعد أول تسليم) إذا كان رقمه مسجّلاً.</em>";
+        "ويبقى زر واتساب أدناه (بعد أول تسليم) إذا كان رقمه مسجّلاً.</em>";
       btnSendHandoff.classList.add("hidden");
     } else {
       firstSendText.textContent =
@@ -122,108 +169,24 @@
     return [];
   }
 
-  function applyWhatsappFromSaveData(data, reservedPopup) {
+  function applyWhatsappFromSaveData(data) {
+    if (role === "second") return false;
     const wlist = extractWhatsappListFromSaveData(data);
     if (!wlist.length) return false;
-    showWhatsappLinksPanel(wlist);
-    openWhatsappDeliveryList(wlist, reservedPopup);
+    let shown = showWhatsappLinksPanel(wlist);
     const nums =
       (data.discrepancy_whatsapp && data.discrepancy_whatsapp.disputed_exam_numbers) ||
       (data.mark_discrepancy && data.mark_discrepancy.disputed_exam_numbers) ||
       (data.second_finalize && data.second_finalize.disputed_exam_numbers) ||
       [];
-    if (nums.length) {
+    if (nums.length && shown) {
       alert(
         "Correction error: exam number(s) " +
           nums.join(", ") +
-          " — use the green WhatsApp buttons below and click Send in each chat."
+          " — click the green WhatsApp button below and press Send in each chat."
       );
     }
-    return true;
-  }
-
-  function showWhatsappLinksPanel(wlist) {
-    const panel = document.getElementById("whatsapp-links-panel");
-    if (!panel) return;
-    const items = (wlist || []).filter((w) => w && w.wa_url && !w.auto_sent && !w.missing_phone);
-    if (!items.length) {
-      panel.classList.add("hidden");
-      panel.innerHTML = "";
-      return;
-    }
-    panel.classList.remove("hidden");
-    panel.style.display = "block";
-    panel.innerHTML =
-      "<p class=\"small\" style=\"margin:0 0 0.5rem;\"><strong style=\"color:#128C7E;\">WhatsApp</strong> — open each chat and click <strong>Send</strong>:</p>" +
-      items
-        .map(
-          (w) =>
-            '<p style="margin:0.35rem 0;"><a class="btn small primary" href="' +
-            w.wa_url +
-            '" target="_blank" rel="noopener noreferrer">WhatsApp → ' +
-            (w.username || "user") +
-            "</a></p>"
-        )
-        .join("");
-  }
-
-  function openWhatsappDeliveryList(wlist, reservedPopup) {
-    if (!wlist || !wlist.length) return { sentUsers: [], manualLinks: [], missingPhones: [] };
-    const sentUsers = [];
-    const manualLinks = [];
-    const missingPhones = [];
-    let delay = 0;
-    let firstManual = true;
-    wlist.forEach((w) => {
-      if (!w) return;
-      if (w.missing_phone) {
-        missingPhones.push(w.username || "unknown");
-        return;
-      }
-      if (w.auto_sent) {
-        sentUsers.push(w.username || "unknown");
-        return;
-      }
-      if (w.wa_url) {
-        manualLinks.push(w);
-        const url = w.wa_url;
-        if (firstManual && reservedPopup) {
-          navigateReservedPopup(reservedPopup, url);
-          firstManual = false;
-        } else {
-          setTimeout(() => openExternalWithFallback(url, "WhatsApp"), delay);
-          delay += 900;
-        }
-      }
-    });
-    return { sentUsers, manualLinks, missingPhones };
-  }
-
-  function alertWhatsappDeliverySummary(wlist, introLines, reservedPopup) {
-    const { sentUsers, manualLinks, missingPhones } = openWhatsappDeliveryList(
-      wlist,
-      reservedPopup
-    );
-    showWhatsappLinksPanel(wlist);
-    const parts = introLines.slice();
-    if (sentUsers.length) {
-      parts.push("WhatsApp sent automatically to: " + sentUsers.join(", ") + ".");
-    }
-    if (manualLinks.length) {
-      parts.push(
-        "WhatsApp opened for: " +
-          manualLinks.map((w) => w.username || "unknown").join(", ") +
-          " — click Send in each chat."
-      );
-    }
-    if (missingPhones.length) {
-      parts.push(
-        "No phone on file (save +961… in admin panel): " + missingPhones.join(", ") + "."
-      );
-    }
-    if (parts.length > introLines.length) {
-      alert(parts.join(" "));
-    }
+    return shown;
   }
 
   function handleSecondFinalizeFromPayload(data) {
@@ -252,6 +215,23 @@
       );
     }
     return true;
+  }
+
+  function revealPrintableReport(url) {
+    if (!url || !btnOpenReport) return;
+    btnOpenReport.href = url;
+    btnOpenReport.classList.remove("hidden");
+  }
+
+  function showSaveMessage(text) {
+    if (!saveMsg) return;
+    if (!text) {
+      saveMsg.textContent = "";
+      saveMsg.classList.add("hidden");
+      return;
+    }
+    saveMsg.textContent = text;
+    saveMsg.classList.remove("hidden");
   }
 
   function handleMarkDiscrepancyFromPayload(data) {
@@ -402,6 +382,24 @@
     });
   }
 
+  async function fetchHandoffWhatsapp() {
+    const res = await fetch("/api/prepare-whatsapp-second/", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRFToken": csrftoken,
+      },
+      body: JSON.stringify({
+        material_section_id: parseInt(msId, 10),
+        academic_year_id: parseInt(yearId, 10),
+        session_type: sessionType,
+      }),
+    });
+    const data = await readJsonSafe(res);
+    if (!res.ok) return null;
+    return data;
+  }
+
   async function loadSession() {
     const res = await fetch(
       `/api/session/${msId}/${yearId}/${encodeURIComponent(sessionType)}/?role=${encodeURIComponent(role)}`
@@ -447,7 +445,14 @@
     renderMarksGrid();
 
     if (role === "first") {
+      firstHandoffSent = !!data.first_handoff_sent;
       updateFirstSendPanel(data);
+      if (data.first_handoff_sent && data.whatsapp_to_second) {
+        presentWhatsappPayload(data.whatsapp_to_second);
+      } else if (data.first_handoff_sent) {
+        const wa = await fetchHandoffWhatsapp();
+        if (wa) presentWhatsappPayload(wa);
+      }
     }
     return data;
   }
@@ -544,15 +549,10 @@
   }
 
   document.getElementById("btn-save-marks").addEventListener("click", async () => {
-    const waPopup = openReservedPopup();
     const sm = await saveMarks();
-    if (!sm.ok) {
-      closePopupSafe(waPopup);
-      return;
-    }
+    if (!sm.ok) return;
     await loadSession();
     if (sm.data && sm.data.second_finalize && sm.data.second_finalize.ok === false) {
-      closePopupSafe(waPopup);
       alert(
         sm.data.second_finalize.error ||
           "Marks were saved, but the second round could not be closed automatically."
@@ -560,23 +560,28 @@
       return;
     }
     const finalized = handleSecondFinalizeFromPayload(sm.data);
-    const waShown = applyWhatsappFromSaveData(sm.data, waPopup);
-    if (!finalized && !waShown) {
-      const wts = sm.data && sm.data.whatsapp_to_second;
-      if (role === "first" && wts && wts.ok && wts.wa_url) {
-        navigateReservedPopup(waPopup, wts.wa_url);
-        showWhatsappLinksPanel([
-          { username: wts.corrector || "Second corrector", wa_url: wts.wa_url },
-        ]);
-      } else {
-        closePopupSafe(waPopup);
-        if (role === "first" && wts && !wts.ok && wts.error) {
-          alert("Marks saved. WhatsApp: " + wts.error);
-        }
+    const waShown = applyWhatsappFromSaveData(sm.data);
+
+    const wts = sm.data && sm.data.whatsapp_to_second;
+    if (!finalized && role === "first" && wts) {
+      const waErr = presentWhatsappPayload(wts);
+      if (waErr) {
+        showSaveMessage("Marks saved. " + waErr);
+      } else if (wts.ok && wts.wa_url) {
+        showSaveMessage("Marks saved. Click the green WhatsApp button below and press Send.");
       }
-    } else if (!waShown) {
-      closePopupSafe(waPopup);
     }
+
+    const reportHref = sm.data && sm.data.saved_report_url;
+    if (reportHref) {
+      revealPrintableReport(reportHref);
+      if (!waShown && !(wts && wts.ok && wts.wa_url)) {
+        showSaveMessage("Marks saved. Click Open printable report to view or print.");
+      }
+    } else if (!waShown && !(wts && wts.ok && wts.wa_url)) {
+      showSaveMessage("Marks saved.");
+    }
+
     if (sm.data && sm.data.final_printable_url && !sm.data.second_finalize) {
       alert(
         "Final average sheet is available on your dashboard under My saved printable marks sheets."
@@ -585,15 +590,10 @@
   });
 
   document.getElementById("btn-show-totals").addEventListener("click", async () => {
-    const reportPopup = openReservedPopup();
     const sm = await saveMarks();
-    if (!sm.ok) {
-      closePopupSafe(reportPopup);
-      return;
-    }
+    if (!sm.ok) return;
     await loadSession();
     if (sm.data && sm.data.second_finalize && sm.data.second_finalize.ok === false) {
-      closePopupSafe(reportPopup);
       alert(
         sm.data.second_finalize.error ||
           "Marks were saved, but the second round could not be closed automatically."
@@ -603,25 +603,17 @@
     }
     renderTotals();
     document.getElementById("totals-section").classList.remove("hidden");
-    btnOpenReport.href = reportUrl;
-    btnOpenReport.classList.remove("hidden");
-    if (reportPopup) {
-      navigateReservedPopup(reportPopup, reportUrl);
-    } else {
-      openExternalWithFallback(reportUrl, "printable report");
-    }
+    const reportHref = (sm.data && sm.data.saved_report_url) || reportUrl;
+    revealPrintableReport(reportHref);
+    showSaveMessage("Totals updated. Click Open printable report to print.");
+    document.getElementById("totals-section").scrollIntoView({ behavior: "smooth", block: "start" });
   });
 
   if (btnSendHandoff) {
     btnSendHandoff.addEventListener("click", async () => {
-      const waPopup = openReservedPopup();
       const sm = await saveMarks();
-      if (!sm.ok) {
-        closePopupSafe(waPopup);
-        return;
-      }
+      if (!sm.ok) return;
       if (role === "first" && sm.data && sm.data.first_marks_complete === false) {
-        closePopupSafe(waPopup);
         alert(
           "Marks were not fully stored on the server. Refresh the page, use Save marks once, then try Send again."
         );
@@ -642,7 +634,6 @@
       });
       const data = await readJsonSafe(res);
       if (!res.ok) {
-        closePopupSafe(waPopup);
         if (res.status === 403) {
           alert("Session expired (CSRF). Refresh the page and sign in again, then retry.");
         } else {
@@ -658,29 +649,28 @@
           " | totals → " +
           data.files.totals;
       }
-      if (data.whatsapp && data.whatsapp.ok) {
-        if (waPopup) {
-          navigateReservedPopup(waPopup, data.whatsapp.wa_url);
-        } else {
-          openExternalWithFallback(data.whatsapp.wa_url, "WhatsApp");
+      let handoffMsg = data.already_sent_before
+        ? "Handoff was already recorded before; exports were refreshed."
+        : "Handoff sent. Second corrector was notified in the app.";
+      if (data.whatsapp) {
+        const waErr = presentWhatsappPayload(data.whatsapp);
+        if (data.whatsapp.ok && data.whatsapp.wa_url) {
+          handoffMsg += " Click the green WhatsApp button below and press Send in the chat.";
+        } else if (waErr) {
+          handoffMsg += " " + waErr;
         }
-        showWhatsappLinksPanel([
-          {
-            username: data.whatsapp.corrector || "Second corrector",
-            wa_url: data.whatsapp.wa_url,
-          },
-        ]);
       } else {
-        closePopupSafe(waPopup);
-        if (data.whatsapp && data.whatsapp.error) {
-          alert("Saved and administration notified, but WhatsApp: " + data.whatsapp.error);
+        const wa = await fetchHandoffWhatsapp();
+        if (wa) {
+          const waErr = presentWhatsappPayload(wa);
+          if (wa.ok && wa.wa_url) {
+            handoffMsg += " Click the green WhatsApp button below and press Send in the chat.";
+          } else if (waErr) {
+            handoffMsg += " " + waErr;
+          }
         }
       }
-      if (data.already_sent_before) {
-        alert("Handoff was already recorded before; exports were refreshed.");
-      } else {
-        alert("Handoff sent. Second corrector was notified (in-app and by WhatsApp when possible).");
-      }
+      alert(handoffMsg);
       await loadSession();
     });
   }

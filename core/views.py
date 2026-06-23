@@ -632,21 +632,8 @@ def _discrepancy_whatsapp_recipients(ms: MaterialSection, year: AcademicYear) ->
 def _discrepancy_whatsapp_for_viewer(
     ms: MaterialSection, year: AcademicYear, st: str, viewer
 ) -> dict:
-    """WhatsApp links only when |difference| >= 10; hide the viewer's own link if listed."""
+    """WhatsApp links only when |difference| >= 10."""
     payload = _build_discrepancy_whatsapp_payload(ms, year, st)
-    if not payload.get("disputed_exam_numbers"):
-        return payload
-    viewer_username = (
-        getattr(viewer, "username", None)
-        if viewer and getattr(viewer, "is_authenticated", False)
-        else None
-    )
-    if viewer_username:
-        payload["recorrection_whatsapp"] = [
-            w
-            for w in payload["recorrection_whatsapp"]
-            if w.get("username") != viewer_username
-        ]
     return payload
 
 
@@ -1588,9 +1575,8 @@ def preview_grading_export(
             "year_id": year.id,
             "session_type": st,
             "role": role,
-            "discrepancy_whatsapp": _discrepancy_whatsapp_for_viewer(
-                ms, year, st, request.user
-            ),
+            # Averages page must always show first corrector + admin recipients.
+            "discrepancy_whatsapp": _build_discrepancy_whatsapp_payload(ms, year, st),
         },
     )
 
@@ -1802,6 +1788,9 @@ def api_session(request, ms_id: int, year_id: int, session_type: str):
     second_round_complete = (
         _session_second_round_complete(ms, year, st) if role == "second" else False
     )
+    whatsapp_to_second = None
+    if role == "first" and first_handoff_sent:
+        whatsapp_to_second = _build_whatsapp_payload(ms, year, st, revision=True)
 
     return JsonResponse(
         {
@@ -1814,6 +1803,7 @@ def api_session(request, ms_id: int, year_id: int, session_type: str):
             "first_marks_complete": first_marks_complete,
             "first_handoff_sent": first_handoff_sent,
             "second_round_complete": second_round_complete,
+            "whatsapp_to_second": whatsapp_to_second,
             "student_count": STUDENT_COUNT,
             "staff_editor": staff,
         }
@@ -2013,10 +2003,7 @@ def api_save_marks(request):
         )
 
     whatsapp_to_second = None
-    if (
-        second_notified_of_first_revision
-        and _first_round_done_for_session(ms, year, st)
-    ):
+    if role == "first" and _first_round_done_for_session(ms, year, st):
         whatsapp_to_second = _build_whatsapp_payload(ms, year, st, revision=True)
 
     report = _store_saved_marks_report(request.user, ms, year, st, role)
