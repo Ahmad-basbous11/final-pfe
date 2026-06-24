@@ -630,9 +630,9 @@ def _discrepancy_whatsapp_recipients(ms: MaterialSection, year: AcademicYear) ->
 
 
 def _discrepancy_whatsapp_viewer_may_see(
-    ms: MaterialSection, year: AcademicYear, viewer
+    ms: MaterialSection, year: AcademicYear, viewer, *, include_second_corrector: bool = True
 ) -> bool:
-    """Second corrector and admins see discrepancy alerts; first corrector does not."""
+    """Admins always see alerts; first corrector never; second only on averages/final."""
     if not viewer or not getattr(viewer, "is_authenticated", False):
         return False
     username = getattr(viewer, "username", None)
@@ -641,18 +641,20 @@ def _discrepancy_whatsapp_viewer_may_see(
         return False
     second = _get_second_corrector(ms, year)
     if second and username == second.username:
-        return True
+        return include_second_corrector
     if _is_panel_manager(viewer) or getattr(viewer, "is_superuser", False):
         return True
     return False
 
 
 def _discrepancy_whatsapp_for_viewer(
-    ms: MaterialSection, year: AcademicYear, st: str, viewer
+    ms: MaterialSection, year: AcademicYear, st: str, viewer, *, include_second_corrector: bool = True
 ) -> dict:
-    """WhatsApp links when |difference| >= 10; visible to second corrector and admins only."""
+    """WhatsApp links when |difference| >= 10; second corrector sees on averages/final only."""
     payload = _build_discrepancy_whatsapp_payload(ms, year, st)
-    if not _discrepancy_whatsapp_viewer_may_see(ms, year, viewer):
+    if not _discrepancy_whatsapp_viewer_may_see(
+        ms, year, viewer, include_second_corrector=include_second_corrector
+    ):
         payload["recorrection_whatsapp"] = []
         return payload
 
@@ -2064,7 +2066,9 @@ def api_save_marks(request):
     if payload_discrepancy and payload_discrepancy.get("disputed_exam_numbers"):
         payload["mark_discrepancy"] = payload_discrepancy
 
-    wa_payload = _discrepancy_whatsapp_for_viewer(ms, year, st, request.user)
+    wa_payload = _discrepancy_whatsapp_for_viewer(
+        ms, year, st, request.user, include_second_corrector=False
+    )
     if wa_payload.get("disputed_exam_numbers"):
         payload["discrepancy_whatsapp"] = wa_payload
         if payload.get("second_finalize"):
@@ -2495,7 +2499,9 @@ def api_finalize_second(request):
     result = _finalize_second_round(request, ms, year, st)
     if not result.get("ok"):
         return JsonResponse({"error": result.get("error")}, status=400)
-    wa_visible = _discrepancy_whatsapp_for_viewer(ms, year, st, request.user)
+    wa_visible = _discrepancy_whatsapp_for_viewer(
+        ms, year, st, request.user, include_second_corrector=False
+    )
     return JsonResponse(
         {
             "ok": True,

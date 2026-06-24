@@ -170,23 +170,15 @@
   }
 
   function applyWhatsappFromSaveData(data) {
-    if (role === "first") return false;
-    const wlist = extractWhatsappListFromSaveData(data);
-    if (!wlist.length) return false;
-    let shown = showWhatsappLinksPanel(wlist);
-    const nums =
-      (data.discrepancy_whatsapp && data.discrepancy_whatsapp.disputed_exam_numbers) ||
-      (data.mark_discrepancy && data.mark_discrepancy.disputed_exam_numbers) ||
-      (data.second_finalize && data.second_finalize.disputed_exam_numbers) ||
-      [];
-    if (nums.length && shown) {
-      alert(
-        "Correction error: exam number(s) " +
-          nums.join(", ") +
-          " — click the green WhatsApp button below and press Send in each chat."
-      );
+    // Discrepancy WhatsApp is shown on averages/final pages, not on the grading grid.
+    if (role === "second") {
+      const panel = document.getElementById("whatsapp-links-panel");
+      if (panel) {
+        panel.classList.add("hidden");
+        panel.innerHTML = "";
+      }
     }
-    return shown;
+    return false;
   }
 
   function handleSecondFinalizeFromPayload(data) {
@@ -205,11 +197,11 @@
       linkFinal.href = finalUrl;
       linkFinal.classList.remove("hidden");
     }
-    if ((sf.disputed_exam_numbers || []).length && !(sf.recorrection_whatsapp || []).length) {
+    if ((sf.disputed_exam_numbers || []).length) {
       alert(
-        "Second round saved. Some exams have difference >= 10/100. Check dashboard notifications."
+        "Second round saved. Some exams have difference >= 10/100. Open Averages between correctors for WhatsApp alerts."
       );
-    } else if (!(sf.disputed_exam_numbers || []).length) {
+    } else {
       alert(
         "Second round saved. Final average printable is on your dashboard. Open final results for details."
       );

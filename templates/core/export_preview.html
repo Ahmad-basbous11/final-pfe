@@ -29,6 +29,24 @@
     </div>
   </div>
 
+  {% if kind != "my_marks" and discrepancy_whatsapp.recorrection_whatsapp %}
+  <section class="banner" style="margin-top:1rem;border:2px solid #25D366;">
+    <p class="small" style="margin:0 0 0.5rem;"><strong>Correction error</strong> — exam(s): {{ discrepancy_whatsapp.disputed_exam_numbers|join:", " }}. Click each WhatsApp button and press <strong>Send</strong>:</p>
+    <p class="row-actions" style="margin:0;flex-wrap:wrap;gap:0.35rem;">
+      {% for w in discrepancy_whatsapp.recorrection_whatsapp %}
+        {% if w.wa_url %}
+        <a class="btn small primary" href="{{ w.wa_url }}" target="_blank" rel="noopener noreferrer">WhatsApp → {{ w.username }}</a>
+        {% endif %}
+      {% endfor %}
+    </p>
+    {% for w in discrepancy_whatsapp.recorrection_whatsapp %}
+      {% if w.missing_phone and w.username != "superuser" %}
+      <p class="small" style="margin:0.35rem 0 0;color:#fbbf24;">No phone on file for: {{ w.username }}.</p>
+      {% endif %}
+    {% endfor %}
+  </section>
+  {% endif %}
+
   <div class="table-wrap scroll" style="margin-top:1rem;">
     <table class="sheet">
       <thead>
