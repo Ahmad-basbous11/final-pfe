@@ -629,11 +629,40 @@ def _discrepancy_whatsapp_recipients(ms: MaterialSection, year: AcademicYear) ->
     return recipients
 
 
+def _discrepancy_whatsapp_viewer_may_see(
+    ms: MaterialSection, year: AcademicYear, viewer
+) -> bool:
+    """Second corrector and admins see discrepancy alerts; first corrector does not."""
+    if not viewer or not getattr(viewer, "is_authenticated", False):
+        return False
+    username = getattr(viewer, "username", None)
+    first = _get_first_corrector(ms, year)
+    if first and username == first.username:
+        return False
+    second = _get_second_corrector(ms, year)
+    if second and username == second.username:
+        return True
+    if _is_panel_manager(viewer) or getattr(viewer, "is_superuser", False):
+        return True
+    return False
+
+
 def _discrepancy_whatsapp_for_viewer(
     ms: MaterialSection, year: AcademicYear, st: str, viewer
 ) -> dict:
-    """WhatsApp links only when |difference| >= 10."""
+    """WhatsApp links when |difference| >= 10; visible to second corrector and admins only."""
     payload = _build_discrepancy_whatsapp_payload(ms, year, st)
+    if not _discrepancy_whatsapp_viewer_may_see(ms, year, viewer):
+        payload["recorrection_whatsapp"] = []
+        return payload
+
+    viewer_username = getattr(viewer, "username", None)
+    if viewer_username:
+        payload["recorrection_whatsapp"] = [
+            w
+            for w in payload.get("recorrection_whatsapp", [])
+            if w.get("username") != viewer_username
+        ]
     return payload
 
 
@@ -1575,8 +1604,9 @@ def preview_grading_export(
             "year_id": year.id,
             "session_type": st,
             "role": role,
-            # Averages page must always show first corrector + admin recipients.
-            "discrepancy_whatsapp": _build_discrepancy_whatsapp_payload(ms, year, st),
+            "discrepancy_whatsapp": _discrepancy_whatsapp_for_viewer(
+                ms, year, st, request.user
+            ),
         },
     )
 

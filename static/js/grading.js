@@ -170,7 +170,7 @@
   }
 
   function applyWhatsappFromSaveData(data) {
-    if (role === "second") return false;
+    if (role === "first") return false;
     const wlist = extractWhatsappListFromSaveData(data);
     if (!wlist.length) return false;
     let shown = showWhatsappLinksPanel(wlist);
